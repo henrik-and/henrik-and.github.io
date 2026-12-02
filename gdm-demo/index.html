@@ -7,7 +7,7 @@
   <title>gdm-demo</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🖥️</text></svg>">
   <link rel="stylesheet" href="css/style.css?v=6">
-  <link rel="stylesheet" href="css/gdm.css?v=6">
+  <link rel="stylesheet" href="css/gdm.css?v=8">
 </head>
 <body>
   <header class="app-header">
@@ -295,16 +295,19 @@
   <div class="wide log-wide">
     <section class="card">
       <div class="card-body">
-        <details id="lifecycle-events-container" data-fold="lifecycle" open>
-          <summary id="lifecycle-events-summary">Lifecycle Activity Log (<span id="lifecycle-events-count">0 events</span>)</summary>
-          <div id="lifecycle-events-log"></div>
-        </details>
+        <div class="log-bar">
+          <details id="lifecycle-events-container" data-fold="lifecycle" open>
+            <summary id="lifecycle-events-summary">Lifecycle Activity Log (<span id="lifecycle-events-count">0 events</span>)</summary>
+            <div id="lifecycle-events-log"></div>
+          </details>
+          <button id="copy-log-button" class="btn btn-ghost btn-sm log-copy-btn" data-tooltip="Copy a Markdown diagnostic report (environment, requested options, track settings/capabilities, audio signal summary, and Lifecycle Activity Log) to the clipboard for pasting into a bug comment.">Copy Markdown</button>
+        </div>
       </div>
     </section>
   </div>
 
   <div id="toast-notification" class="toast-notification" role="status"></div>
-  <script type="module" src="js/main.js?v=6"></script>
+  <script type="module" src="js/main.js?v=8"></script>
   <script type="module" src="js/fold-state.js"></script>
 </body>
 </html>

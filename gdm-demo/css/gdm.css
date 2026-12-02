@@ -19,6 +19,12 @@ body:has(#stream-controls-container[hidden]) .log-wide { display: flex; }
    no bottom padding on .layout, and --s4 above the log. */
 .layout { padding-bottom: 0; }
 .log-wide { padding-top: var(--s4); padding-bottom: var(--s6); }
+.log-bar { position: relative; }
+#lifecycle-events-summary { line-height: 28px; padding-right: 140px; }
+.log-copy-btn { position: absolute; top: 0; right: 0; }
+#lifecycle-events-log { max-height: 260px; }
+.lifecycle-event-line.event-warning { color: #8A4F00; background-color: var(--warn-soft); border-left: 3px solid #F57F17; }
+.event-data { color: var(--text-2); font-size: 11px; }
 
 /* Local audio source row (always visible). */
 .local-audio-container {

@@ -115,12 +115,16 @@ const liveMeter = createLevelMeter(visualizerCanvas, visualizerDbLabel);
 export function visualizeAudio(stream) {
   stopVisualizer();
   audioContext = createSilentAudioContext();
+  if (audioContext.state === 'suspended') {
+    audioContext.resume().catch(() => {});
+  }
   const source = audioContext.createMediaStreamSource(stream);
   analyser = audioContext.createAnalyser();
   analyser.fftSize = 1024;
   visualizerDataArray = new Float32Array(analyser.fftSize);
   source.connect(analyser);
   drawVisualizer();
+  return { audioContext, analyser };
 }
 
 function drawVisualizer(now = performance.now()) {

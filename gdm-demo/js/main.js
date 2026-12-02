@@ -6,13 +6,18 @@
 // feeds a level meter and can be recorded with MediaRecorder.
 
 import { initTooltipA11y, labelInfoIcons } from './a11y.js';
-import { logLifecycleEvent } from './lifecycle-log.js';
+import {
+  collectHighEntropyEnv, formatDiagnosticMarkdownReport, logLifecycleEvent,
+} from './lifecycle-log.js?v=8';
+import {
+  getLatestAudioSignalSummary, startAudioSignalMonitor, stopAudioSignalMonitor,
+} from './signal-monitor.js?v=8';
 import { getAudioHardwareInfo, getBrowserInfo, getOSInfo } from './sysinfo.js';
 import { debugLog, escapeHtml } from './util.js';
 import {
   hasRecordedLevelMeter, startRecordedLevelMeter, stopRecordedLevelMeter,
   stopVisualizer, visualizeAudio,
-} from './visualizer.js';
+} from './visualizer.js?v=8';
 
 // ---------- Elements ----------
 const $ = (id) => document.getElementById(id);
@@ -20,6 +25,7 @@ const gdmButton = $('gdm-button');
 const stopButton = $('stop-button');
 const recordButton = $('record-button');
 const muteCheckbox = $('mute-checkbox');
+const copyLogButton = $('copy-log-button');
 const errorMessage = $('error-message');
 const streamControls = $('stream-controls-container');
 const requestPreview = $('request-preview');
@@ -54,6 +60,15 @@ let mediaRecorder = null;
 let recordedChunks = [];
 let recordedMimeType = '';
 let recordedAudioGraph = null;
+let latestPermission = 'Unknown';
+let lastCaptureDiagnostics = {
+  requestedOptions: null,
+  displaySurface: null,
+  trackProperties: null,
+  trackConstraints: null,
+  trackSettings: null,
+  trackCapabilities: null,
+};
 
 // ---------- Controls ----------
 
@@ -351,7 +366,37 @@ async function startCapture() {
 
   stream = newStream;
   audioTrack = track;
-  logLifecycleEvent('getDisplayMedia', `Acquired audio track "${track.label || 'Audio track'}" (id: ${track.id.substring(0, 8)}..)`, 'success');
+
+  const videoSettings = videoTrack?.getSettings ? videoTrack.getSettings() : {};
+  const displaySurface = videoSettings.displaySurface || null;
+  const rawConstraints = track.getConstraints ? track.getConstraints() : {};
+  const rawSettings = track.getSettings ? { ...track.getSettings() } : {};
+  const rawCapabilities = track.getCapabilities ? { ...track.getCapabilities() } : {};
+  lastCaptureDiagnostics = {
+    requestedOptions: options,
+    displaySurface,
+    trackProperties: {
+      id: track.id, kind: track.kind, label: track.label,
+      enabled: track.enabled, muted: track.muted, readyState: track.readyState,
+      contentHint: track.contentHint,
+    },
+    trackConstraints: rawConstraints,
+    trackSettings: rawSettings,
+    trackCapabilities: rawCapabilities,
+  };
+
+  const trackMeta = [`id: ${track.id.substring(0, 8)}..`];
+  if (displaySurface) trackMeta.push(`surface=${displaySurface}`);
+  if (rawSettings.restrictOwnAudio !== undefined) {
+    trackMeta.push(`restrictOwnAudio=${rawSettings.restrictOwnAudio}`);
+  }
+  if (rawSettings.sampleRate) trackMeta.push(`${rawSettings.sampleRate} Hz`);
+  if (rawSettings.channelCount) trackMeta.push(`${rawSettings.channelCount} ch`);
+  logLifecycleEvent(
+    'getDisplayMedia',
+    `Acquired audio track "${track.label || 'Audio track'}" (${trackMeta.join(', ')})`,
+    'success',
+  );
 
   // getDisplayMedia() requires video. This page only uses the audio track.
   if (videoTrack) videoTrack.stop();
@@ -376,7 +421,9 @@ async function startCapture() {
   };
 
   muteCheckbox.checked = !track.enabled;
-  visualizeAudio(new MediaStream([track]));
+  const audioOnlyStream = new MediaStream([track]);
+  const { audioContext: liveCtx, analyser: liveAnalyser } = visualizeAudio(audioOnlyStream);
+  startAudioSignalMonitor(liveCtx, liveAnalyser, track);
   streamControls.hidden = false;
 }
 
@@ -384,6 +431,15 @@ function stopCapture(fromEnded = false) {
   if (mediaRecorder && mediaRecorder.state === 'recording') stopRecording();
   clearInterval(propertiesInterval);
   propertiesInterval = null;
+  if (audioTrack) {
+    lastCaptureDiagnostics.trackProperties = {
+      id: audioTrack.id, kind: audioTrack.kind, label: audioTrack.label,
+      enabled: audioTrack.enabled, muted: audioTrack.muted,
+      readyState: audioTrack.readyState, contentHint: audioTrack.contentHint,
+    };
+  }
+  // Finalize signal stats before stopping the track so track.stats stays live.
+  stopAudioSignalMonitor(/* logSummary= */ !!stream);
   if (stream) {
     stream.getTracks().forEach(t => t.stop());
     if (!fromEnded) logLifecycleEvent('Stream', 'Stream stopped with MediaStreamTrack.stop()');
@@ -393,6 +449,54 @@ function stopCapture(fromEnded = false) {
   audioTrack = null;
   streamControls.hidden = true;
   // Keep the last getter values visible after the stream ends.
+}
+
+async function copyDiagnosticLog() {
+  await collectHighEntropyEnv();
+  const browser = getBrowserInfo();
+  const liveTrack = audioTrack;
+  const report = formatDiagnosticMarkdownReport({
+    browser: `${browser.name} ${browser.version}`,
+    os: getOSInfo(),
+    permission: latestPermission,
+    hardwareAudio: getAudioHardwareInfo(),
+    requestedOptions: lastCaptureDiagnostics.requestedOptions || buildOptions(),
+    displaySurface: lastCaptureDiagnostics.displaySurface,
+    audioSignalSummary: getLatestAudioSignalSummary(),
+    trackProperties: liveTrack ? {
+      id: liveTrack.id, kind: liveTrack.kind, label: liveTrack.label,
+      enabled: liveTrack.enabled, muted: liveTrack.muted,
+      readyState: liveTrack.readyState, contentHint: liveTrack.contentHint,
+    } : lastCaptureDiagnostics.trackProperties,
+    trackConstraints: liveTrack?.getConstraints ? liveTrack.getConstraints() : lastCaptureDiagnostics.trackConstraints,
+    trackSettings: liveTrack?.getSettings ? { ...liveTrack.getSettings() } : lastCaptureDiagnostics.trackSettings,
+    trackCapabilities: liveTrack?.getCapabilities ? { ...liveTrack.getCapabilities() } : lastCaptureDiagnostics.trackCapabilities,
+  });
+
+  let ok = true;
+  try {
+    await navigator.clipboard.writeText(report);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = report;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    ok = document.execCommand('copy');
+    ta.remove();
+  }
+
+  if (copyLogButton) {
+    const originalLabel = copyLogButton.dataset.label || copyLogButton.textContent;
+    copyLogButton.dataset.label = originalLabel;
+    copyLogButton.textContent = ok ? 'Copied!' : 'Copy failed';
+    clearTimeout(copyLogButton._resetTimer);
+    copyLogButton._resetTimer = setTimeout(() => {
+      copyLogButton.textContent = originalLabel;
+    }, 1500);
+  }
+  toast(ok ? 'Markdown log copied to clipboard' : 'Failed to copy log');
 }
 
 // ---------- Recording ----------
@@ -634,6 +738,7 @@ async function populateSystemInfo() {
       permission = `Not queryable (${e.name})`;
     }
   }
+  latestPermission = permission;
   let permissionClass = 'status-warn';
   if (permission === 'granted') permissionClass = 'status-ok';
   if (permission === 'denied') permissionClass = 'status-bad';
@@ -687,6 +792,7 @@ function init() {
 
   gdmButton.addEventListener('click', startCapture);
   stopButton.addEventListener('click', () => stopCapture());
+  if (copyLogButton) copyLogButton.addEventListener('click', copyDiagnosticLog);
   recordButton.addEventListener('click', () => {
     if (mediaRecorder && mediaRecorder.state === 'recording') stopRecording();
     else startRecording();
@@ -704,6 +810,7 @@ function init() {
   }
   initTooltipA11y();
   populateSystemInfo();
+  collectHighEntropyEnv();
   logLifecycleEvent('Page', 'Loaded');
   if (fromUrl.size) logLifecycleEvent('Bookmark', `Applied ${fromUrl.size} setting(s) from the URL`);
 }
