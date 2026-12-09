@@ -24,6 +24,8 @@
                                          The received audio is your own mic, so room sound is audible, slightly delayed.
     rsh   = <frames> | hardware          renderSizeHint for the AudioContext. Not set = Chrome default (128). Local runs only.
     rgain = <number>                     gain for the received stream (default 1.0). 0.0001 makes pc=1 silent. Local runs only.
+    tgain = <number>                     gain for the tone (default 0.0001). Only the GainNode value changes, not the graph.
+                                         Use a higher value only to check that audio plays, not for measurements. Local runs only.
     ui    = 1                            show a live status line and a Stop button. Not used by audio_ladder.ps1.
 
   Without ui=1 the page never changes after start-up. The tab title shows the state (ok: ... or error: ...).
@@ -34,7 +36,8 @@
 body { background: #fff; color: #333; font: 14px sans-serif; margin: 2em; max-width: 52em; }
 table { border-collapse: collapse; margin: 0.5em 0 1.5em; }
 td, th { border: 1px solid #ccc; padding: 4px 8px; text-align: left; vertical-align: top; }
-code, #status { font-family: monospace; }
+code, pre, #status { font-family: monospace; }
+pre { white-space: pre-wrap; word-break: break-all; background: #f4f4f4; padding: 0.5em; }
 #status { white-space: pre; background: #f4f4f4; padding: 0.5em; }
 label { display: inline-block; min-width: 9em; }
 .hidden { display: none; }
@@ -55,7 +58,15 @@ label { display: inline-block; min-width: 9em; }
     <tr><td><a href="?out=balanced&amp;mic=proc&amp;ui=1">A5</a></td><td>Tone + mic, processing on</td></tr>
     <tr><td><a href="?out=balanced&amp;mic=proc&amp;pc=1&amp;ui=1">A6</a></td><td>Tone + mic + WebRTC call, received audio via WebAudio</td></tr>
   </table>
-  <p>A2c is A2 with other audio already playing on Windows. W and Part B do not use this page.</p>
+  <p>A2c is A2 with other audio already playing on Windows (see below). W and Part B do not use this page.</p>
+
+  <h3>Tone from PowerShell (for A2c, or the W player)</h3>
+  <p>The same inaudible 1 kHz tone (-80 dBFS, 48 kHz, 16-bit stereo) that <code>audio_ladder.ps1</code> plays.
+    Run in a PowerShell window on Windows. Create the file once:</p>
+  <pre>$p="$env:TEMP\tone_m80.wav"; $r=48000; $n=$r*10; $d=New-Object byte[] ($n*4); for($i=0;$i -lt $n;$i++){ $b=[BitConverter]::GetBytes([int16][math]::Round(3.2767*[math]::Sin(2*[math]::PI*1000*$i/$r))); $o=$i*4; $d[$o]=$b[0]; $d[$o+1]=$b[1]; $d[$o+2]=$b[0]; $d[$o+3]=$b[1] }; $w=New-Object IO.BinaryWriter([IO.File]::Create($p)); $w.Write([Text.Encoding]::ASCII.GetBytes('RIFF')); $w.Write([int](36+$d.Length)); $w.Write([Text.Encoding]::ASCII.GetBytes('WAVEfmt ')); $w.Write([int]16); $w.Write([int16]1); $w.Write([int16]2); $w.Write([int]$r); $w.Write([int]($r*4)); $w.Write([int16]4); $w.Write([int16]16); $w.Write([Text.Encoding]::ASCII.GetBytes('data')); $w.Write([int]$d.Length); $w.Write($d); $w.Close(); "Wrote $p"</pre>
+  <p>Play it in a loop. The tone stops when you press Enter or close the window:</p>
+  <pre>(New-Object Media.SoundPlayer "$env:TEMP\tone_m80.wav").PlayLooping(); Read-Host 'Playing. Press Enter to stop'</pre>
+  <p>For A2c: start the PowerShell tone first, then open A2.</p>
 
   <h3>Custom</h3>
   <form id="custom">
@@ -69,12 +80,15 @@ label { display: inline-block; min-width: 9em; }
       <input name="rsh" placeholder="default (128), 480, hardware" size="24"></p>
     <p><label>Received gain</label>
       <input name="rgain" placeholder="1.0" size="8"></p>
+    <p><label>Tone gain</label>
+      <input name="tgain" placeholder="0.0001" size="8"> (for example 0.05 to hear it; not for measurements)</p>
     <p><button type="submit">Start</button> <code id="customUrl"></code></p>
   </form>
 </div>
 
 <div id="running" class="hidden">
-  <p><button id="stop">Stop</button> <a href="?">Back to steps</a></p>
+  <p><button id="stop">Stop</button> <button id="listen">Listen 3 s</button> <a href="?">Back to steps</a></p>
+  <p>Listen raises the tone to gain 0.05 for 3 s, then sets it back. Do not press it while measuring.</p>
   <div id="status"></div>
 </div>
 
@@ -89,6 +103,7 @@ const pc = params.get('pc') || '0';
 const rsh = params.get('rsh');
 const rgain = params.has('rgain') ? Number(params.get('rgain')) : 1.0;
 const ui = params.get('ui') === '1';
+const tgain = params.has('tgain') ? Number(params.get('tgain')) : 0.0001;
 const state = [];
 window.audioSteps = { out, mic, pc, state };
 let started = 0;
@@ -96,7 +111,8 @@ let started = 0;
 function report(text) {
   document.title = text;
   document.getElementById('info').textContent = 'out=' + out + ' mic=' + mic + ' pc=' + pc +
-      (rsh ? ' rsh=' + rsh : '') + (params.has('rgain') ? ' rgain=' + rgain : '') + ' | ' + text;
+      (rsh ? ' rsh=' + rsh : '') + (params.has('rgain') ? ' rgain=' + rgain : '') +
+      (params.has('tgain') ? ' tgain=' + tgain : '') + ' | ' + text;
 }
 
 function contextOptions(latencyHint) {
@@ -111,11 +127,12 @@ async function startTone() {
   // Same graph for both latency hints: only latencyHint changes. No AnalyserNode.
   const ctx = new AudioContext(contextOptions(out));
   const osc = new OscillatorNode(ctx, { type: 'sine', frequency: 1000 });
-  const gain = new GainNode(ctx, { gain: 0.0001 });
+  const gain = new GainNode(ctx, { gain: tgain });
   osc.connect(gain).connect(ctx.destination);
   osc.start();
   await ctx.resume();
   window.audioSteps.ctx = ctx;
+  window.audioSteps.toneGain = gain;
   state.push('tone ' + out);
 }
 
@@ -204,6 +221,14 @@ async function stopAll() {
   document.getElementById('stop').disabled = true;
 }
 
+function listen() {
+  const g = window.audioSteps.toneGain;
+  if (!g) { report('no tone to listen to (out=none)'); return; }
+  const t = g.context.currentTime;
+  g.gain.setValueAtTime(0.05, t);
+  g.gain.setValueAtTime(tgain, t + 3);
+}
+
 function showControl() {
   document.getElementById('control').classList.remove('hidden');
   document.getElementById('info').classList.add('hidden');
@@ -228,6 +253,7 @@ if (controlMode) {
     if (ui) {
       document.getElementById('running').classList.remove('hidden');
       document.getElementById('stop').onclick = stopAll;
+      document.getElementById('listen').onclick = listen;
     }
     started = performance.now();
     performance.mark('audio_steps start');
