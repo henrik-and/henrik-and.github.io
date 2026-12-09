@@ -65,8 +65,11 @@ label { display: inline-block; min-width: 9em; }
     Run in a PowerShell window on Windows. Create the file once:</p>
   <pre>$p="$env:TEMP\tone_m80.wav"; $r=48000; $n=$r*10; $d=New-Object byte[] ($n*4); for($i=0;$i -lt $n;$i++){ $b=[BitConverter]::GetBytes([int16][math]::Round(3.2767*[math]::Sin(2*[math]::PI*1000*$i/$r))); $o=$i*4; $d[$o]=$b[0]; $d[$o+1]=$b[1]; $d[$o+2]=$b[0]; $d[$o+3]=$b[1] }; $w=New-Object IO.BinaryWriter([IO.File]::Create($p)); $w.Write([Text.Encoding]::ASCII.GetBytes('RIFF')); $w.Write([int](36+$d.Length)); $w.Write([Text.Encoding]::ASCII.GetBytes('WAVEfmt ')); $w.Write([int]16); $w.Write([int16]1); $w.Write([int16]2); $w.Write([int]$r); $w.Write([int]($r*4)); $w.Write([int16]4); $w.Write([int16]16); $w.Write([Text.Encoding]::ASCII.GetBytes('data')); $w.Write([int]$d.Length); $w.Write($d); $w.Close(); "Wrote $p"</pre>
   <p>Play it in a loop. The tone stops when you press Enter or close the window:</p>
-  <pre>(New-Object Media.SoundPlayer "$env:TEMP\tone_m80.wav").PlayLooping(); Read-Host 'Playing. Press Enter to stop'</pre>
+  <pre>$s=New-Object Media.SoundPlayer "$env:TEMP\tone_m80.wav"; $s.PlayLooping(); Read-Host 'Playing. Press Enter to stop'; $s.Stop()</pre>
   <p>For A2c: start the PowerShell tone first, then open A2.</p>
+  <p>The tone is meant to be inaudible. To hear it as a check, create a louder file: in the first command, change
+    <code>3.2767</code> to <code>3276.7</code> (-20 dBFS) and <code>tone_m80.wav</code> to <code>tone_m20.wav</code>.
+    Do not use the louder file for measurements.</p>
 
   <h3>Custom</h3>
   <form id="custom">
