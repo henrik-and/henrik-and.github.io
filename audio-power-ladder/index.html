@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>audio_steps: starting</title>
+<!--
+  PowerProfiler Audio Power Ladder test page.
+  Master copy: https://henrik-and.github.io/audio-power-ladder/  (also audio_steps.html in audio_ladder.zip)
+
+  Two modes:
+  1. No URL parameters: a control page with one link per step and a form for custom settings.
+  2. With URL parameters: starts the audio at once. audio_ladder.ps1 uses this mode.
+
+  URL parameters:
+    out   = none | balanced | playback   WebAudio tone (1 kHz, gain 0.0001, about -80 dBFS)
+    mic   = off | raw | proc             getUserMedia; raw = AEC/NS/AGC off, proc = all on
+    pc    = 0 | 1                        audio-only WebRTC call inside this page, needs mic. Two peer connections, a and b:
+                                         the mic track is sent from a (Opus) and received by b. The received stream stands in for
+                                         the audio of the other people in a Meet call. The mic stream itself is never played.
+                                         The received stream plays through WebAudio, like Meet: MediaStreamSource -> gain ->
+                                         destination, in the same AudioContext as the tone (balanced if out=none).
+                                         An <audio> element at volume 0 also holds the received stream. Without it, WebAudio gets
+                                         no data from a remote track (crbug.com/933677). Meet does the same.
+                                         The received audio is your own mic, so room sound is audible, slightly delayed.
+    rsh   = <frames> | hardware          renderSizeHint for the AudioContext. Not set = Chrome default (128). Local runs only.
+    rgain = <number>                     gain for the received stream (default 1.0). 0.0001 makes pc=1 silent. Local runs only.
+    ui    = 1                            show a live status line and a Stop button. Not used by audio_ladder.ps1.
+
+  Without ui=1 the page never changes after start-up. The tab title shows the state (ok: ... or error: ...).
+  The tone is never all zeros: Chrome replaces an all-zero WebAudio output with a fake stream after 30 s.
+  Start and Stop add performance.mark() entries (trace category blink.user_timing).
+-->
+<style>
+body { background: #fff; color: #333; font: 14px sans-serif; margin: 2em; max-width: 52em; }
+table { border-collapse: collapse; margin: 0.5em 0 1.5em; }
+td, th { border: 1px solid #ccc; padding: 4px 8px; text-align: left; vertical-align: top; }
+code, #status { font-family: monospace; }
+#status { white-space: pre; background: #f4f4f4; padding: 0.5em; }
+label { display: inline-block; min-width: 9em; }
+.hidden { display: none; }
+</style>
+</head>
+<body>
+<p id="info">audio_steps.html</p>
+
+<div id="control" class="hidden">
+  <h2>Audio Power Ladder test page</h2>
+  <p>Click a step to start it. Record a trace, EtwPprof or <code>pwrcstate</code> while it plays, then press Stop.</p>
+  <table>
+    <tr><th>Step</th><th>What plays</th></tr>
+    <tr><td><a href="?out=none&amp;ui=1">A1</a></td><td>Page open, no audio</td></tr>
+    <tr><td><a href="?out=balanced&amp;ui=1">A2</a></td><td>Tone, latencyHint balanced (10 ms)</td></tr>
+    <tr><td><a href="?out=playback&amp;ui=1">A3</a></td><td>Tone, latencyHint playback (20 ms)</td></tr>
+    <tr><td><a href="?out=balanced&amp;mic=raw&amp;ui=1">A4</a></td><td>Tone + mic, processing off</td></tr>
+    <tr><td><a href="?out=balanced&amp;mic=proc&amp;ui=1">A5</a></td><td>Tone + mic, processing on</td></tr>
+    <tr><td><a href="?out=balanced&amp;mic=proc&amp;pc=1&amp;ui=1">A6</a></td><td>Tone + mic + WebRTC call, received audio via WebAudio</td></tr>
+  </table>
+  <p>A2c is A2 with other audio already playing on Windows. W and Part B do not use this page.</p>
+
+  <h3>Custom</h3>
+  <form id="custom">
+    <p><label>Tone (out)</label>
+      <select name="out"><option>none</option><option selected>balanced</option><option>playback</option></select></p>
+    <p><label>Mic</label>
+      <select name="mic"><option>off</option><option>raw</option><option selected>proc</option></select></p>
+    <p><label>WebRTC call (pc)</label>
+      <select name="pc"><option value="0">off</option><option value="1" selected>on</option></select></p>
+    <p><label>renderSizeHint</label>
+      <input name="rsh" placeholder="default (128), 480, hardware" size="24"></p>
+    <p><label>Received gain</label>
+      <input name="rgain" placeholder="1.0" size="8"></p>
+    <p><button type="submit">Start</button> <code id="customUrl"></code></p>
+  </form>
+</div>
+
+<div id="running" class="hidden">
+  <p><button id="stop">Stop</button> <a href="?">Back to steps</a></p>
+  <div id="status"></div>
+</div>
+
+<audio id="remote" autoplay></audio>
+<script>
+'use strict';
+const params = new URLSearchParams(location.search);
+const controlMode = [...params.keys()].length === 0;
+const out = params.get('out') || 'none';
+const mic = params.get('mic') || 'off';
+const pc = params.get('pc') || '0';
+const rsh = params.get('rsh');
+const rgain = params.has('rgain') ? Number(params.get('rgain')) : 1.0;
+const ui = params.get('ui') === '1';
+const state = [];
+window.audioSteps = { out, mic, pc, state };
+let started = 0;
+
+function report(text) {
+  document.title = text;
+  document.getElementById('info').textContent = 'out=' + out + ' mic=' + mic + ' pc=' + pc +
+      (rsh ? ' rsh=' + rsh : '') + (params.has('rgain') ? ' rgain=' + rgain : '') + ' | ' + text;
+}
+
+function contextOptions(latencyHint) {
+  const opts = { latencyHint, sampleRate: 48000 };
+  if (rsh) opts.renderSizeHint = rsh === 'hardware' ? 'hardware' : Number(rsh);
+  return opts;
+}
+
+async function startTone() {
+  if (out === 'none') return;
+  if (out !== 'balanced' && out !== 'playback') throw new Error('bad out=' + out);
+  // Same graph for both latency hints: only latencyHint changes. No AnalyserNode.
+  const ctx = new AudioContext(contextOptions(out));
+  const osc = new OscillatorNode(ctx, { type: 'sine', frequency: 1000 });
+  const gain = new GainNode(ctx, { gain: 0.0001 });
+  osc.connect(gain).connect(ctx.destination);
+  osc.start();
+  await ctx.resume();
+  window.audioSteps.ctx = ctx;
+  state.push('tone ' + out);
+}
+
+async function startMic() {
+  if (mic === 'off') return null;
+  if (mic !== 'raw' && mic !== 'proc') throw new Error('bad mic=' + mic);
+  const on = mic === 'proc';
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: on, noiseSuppression: on, autoGainControl: on },
+    video: false,
+  });
+  window.audioSteps.micStream = stream;
+  state.push('mic ' + mic);
+  return stream;
+}
+
+async function startLoopback(stream) {
+  if (pc !== '1') return;
+  if (!stream) throw new Error('pc=1 needs mic=raw or mic=proc');
+  const a = new RTCPeerConnection();
+  const b = new RTCPeerConnection();
+  a.onicecandidate = (e) => { if (e.candidate) b.addIceCandidate(e.candidate); };
+  b.onicecandidate = (e) => { if (e.candidate) a.addIceCandidate(e.candidate); };
+  const remote = document.getElementById('remote');
+  remote.volume = 0;
+  const ctx = window.audioSteps.ctx || new AudioContext(contextOptions('balanced'));
+  window.audioSteps.ctx = ctx;
+  b.ontrack = (e) => {
+    remote.srcObject = e.streams[0];
+    remote.play().catch((err) => report('error: play ' + err));
+    const src = ctx.createMediaStreamSource(e.streams[0]);
+    src.connect(new GainNode(ctx, { gain: rgain })).connect(ctx.destination);
+    ctx.resume();
+  };
+  for (const t of stream.getAudioTracks()) a.addTrack(t, stream);
+  const offer = await a.createOffer();
+  await a.setLocalDescription(offer);
+  await b.setRemoteDescription(offer);
+  const answer = await b.createAnswer();
+  await b.setLocalDescription(answer);
+  await a.setRemoteDescription(answer);
+  window.audioSteps.pcs = [a, b];
+  state.push('loopback via webaudio');
+}
+
+async function chromeVersion() {
+  try {
+    const v = await navigator.userAgentData.getHighEntropyValues(['fullVersionList']);
+    const c = v.fullVersionList.find((b) => /Chrom/.test(b.brand) && !/Not/.test(b.brand));
+    if (c) return c.brand + ' ' + c.version;
+  } catch (e) { /* fall through */ }
+  return navigator.userAgent;
+}
+
+async function showStatus() {
+  const version = await chromeVersion();
+  const el = document.getElementById('status');
+  const tick = () => {
+    const ctx = window.audioSteps.ctx;
+    const lines = ['Chrome:  ' + version, 'Running: ' + Math.round((performance.now() - started) / 1000) + ' s'];
+    if (ctx) {
+      const ms = (s) => (s * 1000).toFixed(1) + ' ms';
+      lines.push('Context: ' + ctx.state + ', ' + ctx.sampleRate + ' Hz');
+      lines.push('baseLatency:   ' + Math.round(ctx.baseLatency * ctx.sampleRate) + ' frames (' + ms(ctx.baseLatency) + ')');
+      lines.push('outputLatency: ' + ms(ctx.outputLatency));
+      if ('renderQuantumSize' in ctx) lines.push('renderQuantumSize: ' + ctx.renderQuantumSize + ' frames');
+    } else {
+      lines.push('Context: none');
+    }
+    lines.push('Title:   ' + document.title);
+    el.textContent = lines.join('\n');
+  };
+  tick();
+  window.audioSteps.timer = setInterval(tick, 1000);
+}
+
+async function stopAll() {
+  performance.mark('audio_steps stop');
+  const s = window.audioSteps;
+  if (s.timer) clearInterval(s.timer);
+  for (const p of s.pcs || []) p.close();
+  if (s.micStream) for (const t of s.micStream.getTracks()) t.stop();
+  if (s.ctx) await s.ctx.close();
+  report('stopped');
+  document.getElementById('status').textContent += '\nStopped.';
+  document.getElementById('stop').disabled = true;
+}
+
+function showControl() {
+  document.getElementById('control').classList.remove('hidden');
+  document.getElementById('info').classList.add('hidden');
+  document.title = 'audio_steps: choose a step';
+  const form = document.getElementById('custom');
+  const build = () => {
+    const q = new URLSearchParams();
+    for (const [k, v] of new FormData(form)) if (v !== '') q.set(k, v);
+    q.set('ui', '1');
+    return '?' + q.toString();
+  };
+  const update = () => { document.getElementById('customUrl').textContent = build(); };
+  form.addEventListener('input', update);
+  form.addEventListener('submit', (e) => { e.preventDefault(); location.search = build(); });
+  update();
+}
+
+if (controlMode) {
+  showControl();
+} else {
+  (async () => {
+    if (ui) {
+      document.getElementById('running').classList.remove('hidden');
+      document.getElementById('stop').onclick = stopAll;
+    }
+    started = performance.now();
+    performance.mark('audio_steps start');
+    try {
+      await startTone();
+      const stream = await startMic();
+      await startLoopback(stream);
+      const ctx = window.audioSteps.ctx;
+      if (ctx) state.push('rate=' + ctx.sampleRate + ' base=' + Math.round(ctx.baseLatency * ctx.sampleRate) + 'f');
+      report('ok: ' + (state.length ? state.join(', ') : 'no audio'));
+    } catch (err) {
+      report('error: ' + err);
+    }
+    if (ui) showStatus();
+  })();
+}
+</script>
+</body>
+</html>
