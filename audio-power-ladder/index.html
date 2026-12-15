@@ -26,6 +26,14 @@
     rgain = <number>                     gain for the received stream (default 1.0). 0.0001 makes pc=1 silent. Local runs only.
     tgain = <number>                     gain for the tone (default 0.0001). Only the GainNode value changes, not the graph.
                                          Use a higher value only to check that audio plays, not for measurements. Local runs only.
+    vi    = 0 | 1                        voiceIsolation constraint, false or true. Needs mic=proc. Not set = constraint not used.
+                                         The page checks track.getSettings().voiceIsolation and reports an error if it does
+                                         not match. Chrome needs --enable-blink-features=MediaCaptureVoiceIsolation and
+                                         --enable-features=WebRtcVoiceIsolationDenoiser. getSettings() does not prove that the
+                                         model runs; audio_ladder.ps1 checks Media.Audio.Capture.VoiceIsolation.StartupResult.
+    far   = none | speech                speech = far_end_speech.wav (next to this page) looped in an <audio> element. It stands
+                                         in for the other people in a call and gives real echo from the laptop speaker.
+    fvol  = <number>                     volume of far=speech (default 0.6).
     ui    = 1                            show a live status line and a Stop button. Not used by audio_ladder.ps1.
 
   Without ui=1 the page never changes after start-up. The tab title shows the state (ok: ... or error: ...).
@@ -57,8 +65,11 @@ label { display: inline-block; min-width: 9em; }
     <tr><td><a href="?out=balanced&amp;mic=raw&amp;ui=1">A4</a></td><td>Tone + mic, processing off</td></tr>
     <tr><td><a href="?out=balanced&amp;mic=proc&amp;ui=1">A5</a></td><td>Tone + mic, processing on</td></tr>
     <tr><td><a href="?out=balanced&amp;mic=proc&amp;pc=1&amp;ui=1">A6</a></td><td>Tone + mic + WebRTC call, received audio via WebAudio</td></tr>
+    <tr><td><a href="?out=balanced&amp;mic=proc&amp;pc=1&amp;rgain=0.0001&amp;far=speech&amp;vi=1&amp;ui=1">V1</a></td><td>A6 with far-end speech and voiceIsolation on (vi=0 for off). audio_ladder.ps1 also plays near-end speech and noise from a separate process.</td></tr>
+    <tr><td><a href="?out=balanced&amp;mic=proc&amp;pc=1&amp;rgain=0.0001&amp;vi=1&amp;ui=1">V2</a></td><td>A6 in silence with voiceIsolation on (vi=0 for off)</td></tr>
   </table>
-  <p>A2c is A2 with other audio already playing on Windows (see below). W and Part B do not use this page.</p>
+  <p>A2c is A2 with other audio already playing on Windows (see below). W and Part B do not use this page.
+    V1 and V2 need the Chrome flags listed in the page source.</p>
 
   <h3>Tone from PowerShell (for A2c, or the W player)</h3>
   <p>The same inaudible 1 kHz tone (-80 dBFS, 48 kHz, 16-bit stereo) that <code>audio_ladder.ps1</code> plays.
@@ -83,6 +94,10 @@ label { display: inline-block; min-width: 9em; }
       <input name="rsh" placeholder="default (128), 480, hardware" size="24"></p>
     <p><label>Received gain</label>
       <input name="rgain" placeholder="1.0" size="8"></p>
+    <p><label>voiceIsolation (vi)</label>
+      <select name="vi"><option value="" selected>not set</option><option value="0">false</option><option value="1">true</option></select></p>
+    <p><label>Far end (far)</label>
+      <select name="far"><option selected>none</option><option>speech</option></select></p>
     <p><label>Tone gain</label>
       <input name="tgain" placeholder="0.0001" size="8"> (for example 0.05 to hear it; not for measurements)</p>
     <p><button type="submit">Start</button> <code id="customUrl"></code></p>
@@ -96,6 +111,7 @@ label { display: inline-block; min-width: 9em; }
 </div>
 
 <audio id="remote" autoplay></audio>
+<audio id="far" loop preload="auto"></audio>
 <script>
 'use strict';
 const params = new URLSearchParams(location.search);
@@ -107,15 +123,19 @@ const rsh = params.get('rsh');
 const rgain = params.has('rgain') ? Number(params.get('rgain')) : 1.0;
 const ui = params.get('ui') === '1';
 const tgain = params.has('tgain') ? Number(params.get('tgain')) : 0.0001;
+const vi = params.get('vi');
+const far = params.get('far') || 'none';
+const fvol = params.has('fvol') ? Number(params.get('fvol')) : 0.6;
 const state = [];
-window.audioSteps = { out, mic, pc, state };
+window.audioSteps = { out, mic, pc, vi, far, state };
 let started = 0;
 
 function report(text) {
   document.title = text;
   document.getElementById('info').textContent = 'out=' + out + ' mic=' + mic + ' pc=' + pc +
       (rsh ? ' rsh=' + rsh : '') + (params.has('rgain') ? ' rgain=' + rgain : '') +
-      (params.has('tgain') ? ' tgain=' + tgain : '') + ' | ' + text;
+      (params.has('tgain') ? ' tgain=' + tgain : '') + (vi !== null ? ' vi=' + vi : '') +
+      (far !== 'none' ? ' far=' + far + ' fvol=' + fvol : '') + ' | ' + text;
 }
 
 function contextOptions(latencyHint) {
@@ -143,13 +163,36 @@ async function startMic() {
   if (mic === 'off') return null;
   if (mic !== 'raw' && mic !== 'proc') throw new Error('bad mic=' + mic);
   const on = mic === 'proc';
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation: on, noiseSuppression: on, autoGainControl: on },
-    video: false,
-  });
+  const audio = { echoCancellation: on, noiseSuppression: on, autoGainControl: on };
+  if (vi !== null) {
+    if (vi !== '0' && vi !== '1') throw new Error('bad vi=' + vi);
+    if (!on) throw new Error('vi needs mic=proc');
+    audio.voiceIsolation = vi === '1';
+  }
+  const stream = await navigator.mediaDevices.getUserMedia({ audio, video: false });
   window.audioSteps.micStream = stream;
   state.push('mic ' + mic);
+  if (vi !== null) {
+    const settings = stream.getAudioTracks()[0].getSettings();
+    if (!('voiceIsolation' in settings)) {
+      throw new Error('voiceIsolation not supported (needs --enable-blink-features=MediaCaptureVoiceIsolation)');
+    }
+    if (settings.voiceIsolation !== (vi === '1')) {
+      throw new Error('voiceIsolation is ' + settings.voiceIsolation + ', asked for ' + (vi === '1'));
+    }
+    state.push('vi=' + settings.voiceIsolation);
+  }
   return stream;
+}
+
+async function startFar() {
+  if (far === 'none') return;
+  if (far !== 'speech') throw new Error('bad far=' + far);
+  const el = document.getElementById('far');
+  el.src = 'far_end_speech.wav';
+  el.volume = fvol;
+  await el.play();
+  state.push('far speech');
 }
 
 async function startLoopback(stream) {
@@ -218,6 +261,7 @@ async function stopAll() {
   if (s.timer) clearInterval(s.timer);
   for (const p of s.pcs || []) p.close();
   if (s.micStream) for (const t of s.micStream.getTracks()) t.stop();
+  document.getElementById('far').pause();
   if (s.ctx) await s.ctx.close();
   report('stopped');
   document.getElementById('status').textContent += '\nStopped.';
@@ -264,6 +308,7 @@ if (controlMode) {
       await startTone();
       const stream = await startMic();
       await startLoopback(stream);
+      await startFar();
       const ctx = window.audioSteps.ctx;
       if (ctx) state.push('rate=' + ctx.sampleRate + ' base=' + Math.round(ctx.baseLatency * ctx.sampleRate) + 'f');
       report('ok: ' + (state.length ? state.join(', ') : 'no audio'));
