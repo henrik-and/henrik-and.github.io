@@ -28,7 +28,10 @@
                                          Use a higher value only to check that audio plays, not for measurements. Local runs only.
     vi    = 0 | 1                        voiceIsolation constraint, false or true. Needs mic=proc. Not set = constraint not used.
                                          The page checks track.getSettings().voiceIsolation and reports an error if it does
-                                         not match. Chrome needs --enable-blink-features=MediaCaptureVoiceIsolation and
+                                         not match. With vi=1 it first retries getUserMedia once per second for up to viwait
+                                         seconds (default 30): Chrome offers voiceIsolation only after the Audio Service has the
+                                         model, which happens after the first capture. Chrome needs
+                                         --enable-blink-features=MediaCaptureVoiceIsolation and
                                          --enable-features=WebRtcVoiceIsolationDenoiser. getSettings() does not prove that the
                                          model runs; audio_ladder.ps1 checks Media.Audio.Capture.VoiceIsolation.StartupResult.
     far   = none | speech                speech = far_end_speech.wav (next to this page) looped in an <audio> element. It stands
@@ -169,20 +172,37 @@ async function startMic() {
     if (!on) throw new Error('vi needs mic=proc');
     audio.voiceIsolation = vi === '1';
   }
-  const stream = await navigator.mediaDevices.getUserMedia({ audio, video: false });
+  const stream = await openMic(audio);
   window.audioSteps.micStream = stream;
   state.push('mic ' + mic);
-  if (vi !== null) {
+  return stream;
+}
+
+// Chrome offers voiceIsolation only when the Audio Service already has the model. After a Chrome start, the browser
+// hands the model over only after the first mic capture, so the first getUserMedia often gets voiceIsolation=false.
+// With vi=1: stop that track and try again, once per second, for up to viwait seconds (default 30).
+async function openMic(audio) {
+  const viwait = params.has('viwait') ? Number(params.get('viwait')) : 30;
+  for (let attempt = 1; ; attempt++) {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio, video: false });
+    if (vi === null) return stream;
     const settings = stream.getAudioTracks()[0].getSettings();
     if (!('voiceIsolation' in settings)) {
       throw new Error('voiceIsolation not supported (needs --enable-blink-features=MediaCaptureVoiceIsolation)');
     }
-    if (settings.voiceIsolation !== (vi === '1')) {
-      throw new Error('voiceIsolation is ' + settings.voiceIsolation + ', asked for ' + (vi === '1'));
+    const want = vi === '1';
+    if (settings.voiceIsolation === want) {
+      state.push('vi=' + settings.voiceIsolation + (attempt > 1 ? ' (try ' + attempt + ')' : ''));
+      return stream;
     }
-    state.push('vi=' + settings.voiceIsolation);
+    if (!want || attempt >= viwait) {
+      for (const t of stream.getTracks()) t.stop();
+      throw new Error('voiceIsolation is ' + settings.voiceIsolation + ', asked for ' + want +
+          ' (after ' + attempt + ' tries; model not available?)');
+    }
+    for (const t of stream.getTracks()) t.stop();
+    await new Promise((r) => setTimeout(r, 1000));
   }
-  return stream;
 }
 
 async function startFar() {
