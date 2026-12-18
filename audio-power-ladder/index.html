@@ -68,7 +68,7 @@ label { display: inline-block; min-width: 9em; }
     <tr><td><a href="?out=balanced&amp;mic=raw&amp;ui=1">A4</a></td><td>Tone + mic, processing off</td></tr>
     <tr><td><a href="?out=balanced&amp;mic=proc&amp;ui=1">A5</a></td><td>Tone + mic, processing on</td></tr>
     <tr><td><a href="?out=balanced&amp;mic=proc&amp;pc=1&amp;ui=1">A6</a></td><td>Tone + mic + WebRTC call, received audio via WebAudio</td></tr>
-    <tr><td><a href="?out=balanced&amp;mic=proc&amp;pc=1&amp;null=1&amp;ui=1">C1n</a></td><td>A6 plus a second AudioContext that plays to no device (sinkId none, playback), like Google Meet</td></tr>
+    <tr><td><a href="?out=balanced&amp;mic=proc&amp;pc=1&amp;null=1&amp;ui=1">C1n</a></td><td>A6 plus a second AudioContext that plays to no device (sinkId none, playback)</td></tr>
     <tr><td><a href="?out=balanced&amp;mic=proc&amp;pc=1&amp;rgain=0.0001&amp;far=speech&amp;vi=1&amp;ui=1">V1</a></td><td>A6 with far-end speech and voiceIsolation on (vi=0 for off). audio_ladder.ps1 also plays near-end speech and noise from a separate process.</td></tr>
     <tr><td><a href="?out=balanced&amp;mic=proc&amp;pc=1&amp;rgain=0.0001&amp;vi=1&amp;ui=1">V2</a></td><td>A6 in silence with voiceIsolation on (vi=0 for off)</td></tr>
   </table>
@@ -217,10 +217,9 @@ async function startFar() {
   state.push('far speech');
 }
 
-// null=1: a second AudioContext that plays to no device, like the one Google Meet keeps running in a call
+// null=1: a second AudioContext that plays to no device, kept running during the call
 // (sinkId {type: 'none'}, latencyHint 'playback', 48 kHz). Chrome renders it with a NullAudioSink, which is driven by
-// a 20 ms precise timer task instead of the audio device. A silent oscillator keeps the graph busy, as Meet's
-// analyzers do.
+// a 20 ms precise timer task instead of the audio device. A silent oscillator keeps the graph busy.
 async function startNullContext() {
   if (!nullctx) return;
   const ctx = new AudioContext({ latencyHint: 'playback', sampleRate: 48000, sinkId: { type: 'none' } });
