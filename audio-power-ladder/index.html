@@ -68,6 +68,7 @@ label { display: inline-block; min-width: 9em; }
     <tr><td><a href="?out=balanced&amp;mic=raw&amp;ui=1">A4</a></td><td>Tone + mic, processing off</td></tr>
     <tr><td><a href="?out=balanced&amp;mic=proc&amp;ui=1">A5</a></td><td>Tone + mic, processing on</td></tr>
     <tr><td><a href="?out=balanced&amp;mic=proc&amp;pc=1&amp;ui=1">A6</a></td><td>Tone + mic + WebRTC call, received audio via WebAudio</td></tr>
+    <tr><td><a href="?out=balanced&amp;mic=proc&amp;pc=1&amp;null=1&amp;ui=1">C1n</a></td><td>A6 plus a second AudioContext that plays to no device (sinkId none, playback), like Google Meet</td></tr>
     <tr><td><a href="?out=balanced&amp;mic=proc&amp;pc=1&amp;rgain=0.0001&amp;far=speech&amp;vi=1&amp;ui=1">V1</a></td><td>A6 with far-end speech and voiceIsolation on (vi=0 for off). audio_ladder.ps1 also plays near-end speech and noise from a separate process.</td></tr>
     <tr><td><a href="?out=balanced&amp;mic=proc&amp;pc=1&amp;rgain=0.0001&amp;vi=1&amp;ui=1">V2</a></td><td>A6 in silence with voiceIsolation on (vi=0 for off)</td></tr>
   </table>
@@ -129,8 +130,9 @@ const tgain = params.has('tgain') ? Number(params.get('tgain')) : 0.0001;
 const vi = params.get('vi');
 const far = params.get('far') || 'none';
 const fvol = params.has('fvol') ? Number(params.get('fvol')) : 0.6;
+const nullctx = params.get('null') === '1';
 const state = [];
-window.audioSteps = { out, mic, pc, vi, far, state };
+window.audioSteps = { out, mic, pc, vi, far, nullctx, state };
 let started = 0;
 
 function report(text) {
@@ -138,7 +140,7 @@ function report(text) {
   document.getElementById('info').textContent = 'out=' + out + ' mic=' + mic + ' pc=' + pc +
       (rsh ? ' rsh=' + rsh : '') + (params.has('rgain') ? ' rgain=' + rgain : '') +
       (params.has('tgain') ? ' tgain=' + tgain : '') + (vi !== null ? ' vi=' + vi : '') +
-      (far !== 'none' ? ' far=' + far + ' fvol=' + fvol : '') + ' | ' + text;
+      (far !== 'none' ? ' far=' + far + ' fvol=' + fvol : '') + (nullctx ? ' null=1' : '') + ' | ' + text;
 }
 
 function contextOptions(latencyHint) {
@@ -215,6 +217,24 @@ async function startFar() {
   state.push('far speech');
 }
 
+// null=1: a second AudioContext that plays to no device, like the one Google Meet keeps running in a call
+// (sinkId {type: 'none'}, latencyHint 'playback', 48 kHz). Chrome renders it with a NullAudioSink, which is driven by
+// a 20 ms precise timer task instead of the audio device. A silent oscillator keeps the graph busy, as Meet's
+// analyzers do.
+async function startNullContext() {
+  if (!nullctx) return;
+  const ctx = new AudioContext({ latencyHint: 'playback', sampleRate: 48000, sinkId: { type: 'none' } });
+  if (!ctx.sinkId || typeof ctx.sinkId !== 'object' || ctx.sinkId.type !== 'none') {
+    throw new Error('null=1: this Chrome does not support sinkId {type: none}');
+  }
+  const osc = new OscillatorNode(ctx, { type: 'sine', frequency: 440 });
+  osc.connect(new GainNode(ctx, { gain: 0 })).connect(ctx.destination);
+  osc.start();
+  await ctx.resume();
+  window.audioSteps.nullCtx = ctx;
+  state.push('null-sink context ' + Math.round(ctx.baseLatency * ctx.sampleRate) + 'f');
+}
+
 async function startLoopback(stream) {
   if (pc !== '1') return;
   if (!stream) throw new Error('pc=1 needs mic=raw or mic=proc');
@@ -283,6 +303,7 @@ async function stopAll() {
   if (s.micStream) for (const t of s.micStream.getTracks()) t.stop();
   document.getElementById('far').pause();
   if (s.ctx) await s.ctx.close();
+  if (s.nullCtx) await s.nullCtx.close();
   report('stopped');
   document.getElementById('status').textContent += '\nStopped.';
   document.getElementById('stop').disabled = true;
@@ -329,6 +350,7 @@ if (controlMode) {
       const stream = await startMic();
       await startLoopback(stream);
       await startFar();
+      await startNullContext();
       const ctx = window.audioSteps.ctx;
       if (ctx) state.push('rate=' + ctx.sampleRate + ' base=' + Math.round(ctx.baseLatency * ctx.sampleRate) + 'f');
       report('ok: ' + (state.length ? state.join(', ') : 'no audio'));
