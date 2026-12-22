@@ -69,6 +69,7 @@ label { display: inline-block; min-width: 9em; }
     <tr><td><a href="?out=balanced&amp;mic=proc&amp;ui=1">A5</a></td><td>Tone + mic, processing on</td></tr>
     <tr><td><a href="?out=balanced&amp;mic=proc&amp;pc=1&amp;ui=1">A6</a></td><td>Tone + mic + WebRTC call, received audio via WebAudio</td></tr>
     <tr><td><a href="?out=balanced&amp;mic=proc&amp;pc=1&amp;null=1&amp;ui=1">C1n</a></td><td>A6 plus a second AudioContext that plays to no device (sinkId none, playback)</td></tr>
+    <tr><td><a href="?out=balanced&amp;mic=proc&amp;pc=1&amp;null=1&amp;nlat=0.1&amp;ui=1">C1nL</a></td><td>C1n with latencyHint 0.1 (100 ms) for the no-device AudioContext</td></tr>
     <tr><td><a href="?out=balanced&amp;mic=proc&amp;pc=1&amp;rgain=0.0001&amp;far=speech&amp;vi=1&amp;ui=1">V1</a></td><td>A6 with far-end speech and voiceIsolation on (vi=0 for off). audio_ladder.ps1 also plays near-end speech and noise from a separate process.</td></tr>
     <tr><td><a href="?out=balanced&amp;mic=proc&amp;pc=1&amp;rgain=0.0001&amp;vi=1&amp;ui=1">V2</a></td><td>A6 in silence with voiceIsolation on (vi=0 for off)</td></tr>
   </table>
@@ -131,8 +132,10 @@ const vi = params.get('vi');
 const far = params.get('far') || 'none';
 const fvol = params.has('fvol') ? Number(params.get('fvol')) : 0.6;
 const nullctx = params.get('null') === '1';
+// nlat=<seconds>: numeric latencyHint for the null=1 context (default 'playback'), e.g. nlat=0.1 for 100 ms.
+const nlat = params.has('nlat') ? Number(params.get('nlat')) : null;
 const state = [];
-window.audioSteps = { out, mic, pc, vi, far, nullctx, state };
+window.audioSteps = { out, mic, pc, vi, far, nullctx, nlat, state };
 let started = 0;
 
 function report(text) {
@@ -140,7 +143,7 @@ function report(text) {
   document.getElementById('info').textContent = 'out=' + out + ' mic=' + mic + ' pc=' + pc +
       (rsh ? ' rsh=' + rsh : '') + (params.has('rgain') ? ' rgain=' + rgain : '') +
       (params.has('tgain') ? ' tgain=' + tgain : '') + (vi !== null ? ' vi=' + vi : '') +
-      (far !== 'none' ? ' far=' + far + ' fvol=' + fvol : '') + (nullctx ? ' null=1' : '') + ' | ' + text;
+      (far !== 'none' ? ' far=' + far + ' fvol=' + fvol : '') + (nullctx ? ' null=1' : '') + (nlat !== null ? ' nlat=' + nlat : '') + ' | ' + text;
 }
 
 function contextOptions(latencyHint) {
@@ -220,9 +223,11 @@ async function startFar() {
 // null=1: a second AudioContext that plays to no device, kept running during the call
 // (sinkId {type: 'none'}, latencyHint 'playback', 48 kHz). Chrome renders it with a NullAudioSink, which is driven by
 // a 20 ms precise timer task instead of the audio device. A silent oscillator keeps the graph busy.
+// With nlat=0.1 the timer runs every 100 ms instead (numeric latencyHint; delays of 36 ms or more are not precise).
 async function startNullContext() {
   if (!nullctx) return;
-  const ctx = new AudioContext({ latencyHint: 'playback', sampleRate: 48000, sinkId: { type: 'none' } });
+  if (nlat !== null && !(nlat > 0)) throw new Error('nlat must be a number of seconds > 0');
+  const ctx = new AudioContext({ latencyHint: nlat !== null ? nlat : 'playback', sampleRate: 48000, sinkId: { type: 'none' } });
   if (!ctx.sinkId || typeof ctx.sinkId !== 'object' || ctx.sinkId.type !== 'none') {
     throw new Error('null=1: this Chrome does not support sinkId {type: none}');
   }
